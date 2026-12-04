@@ -85,6 +85,8 @@ class UpdateStats:
     kept: int = 0              # старое значение сохранено (API не ответил)
     empty_no_data: int = 0     # ячейка была пуста и API ничего не дал
     skipped_deleted: int = 0   # ячейка помечена розовым (удалён) — пропущена
+    sheets_with_posts: list[str] = field(default_factory=list)
+    sheets_skipped: list[str] = field(default_factory=list)
 
 
 def _has_numeric_value(raw: str) -> bool:
@@ -127,19 +129,47 @@ def _cells_to_grid(cells: list[list]) -> list[list[str]]:
     return grid
 
 
-def _find_header_row(grid: list[list[str]]) -> Optional[int]:
-    """Возвращает 0-based индекс строки-хедера, где встречается ключ вида
-    «ссылка на публикацию» или «охват (факт)»."""
-    header_hints = (
-        "ссылка на публикацию", "ссылка на пост", "ссылка на твит",
-        "охват (факт)", "просмотры факт", "публикация",
-        "охват факт", "реальный охват",
+_HEADER_HINTS = (
+    "ссылка на публикацию", "ссылка на пост", "ссылка на твит",
+    "охват (факт)", "просмотры факт", "публикация",
+    "охват факт", "реальный охват",
+)
+_URL_COL_EXCLUDE = ("канал", "channel", "профил")
+_REACH_COL_EXCLUDE = ("план", "прогноз", "ожидаем", "plan")
+# Шире, чем A:Z: на других вкладках таблица часто сдвинута вправо.
+_SHEET_READ_RANGE = "A1:AZ400"
+
+
+def _quote_sheet_title(title: str) -> str:
+    """A1-кавычки: имя листа с пробелом или апострофом."""
+    return "'" + title.replace("'", "''") + "'"
+
+
+def _header_columns(headers: list[str]) -> tuple[Optional[int], Optional[int]]:
+    return (
+        find_col(headers, POST_URL_KEYWORDS, exclude_keywords=_URL_COL_EXCLUDE),
+        find_col(headers, REACH_FACT_KEYWORDS, exclude_keywords=_REACH_COL_EXCLUDE),
     )
+
+
+def _find_header_row(grid: list[list[str]]) -> Optional[int]:
+    """Строка, где одновременно есть ссылка на пост и «охват (факт)».
+
+    Первое совпадение по слову «публикация» часто оказывается заголовком
+    вкладки, а не шапкой таблицы. На МП с несколькими листами из-за этого
+    лист пропускался целиком.
+    """
+    fallback = None
     for i, row in enumerate(grid):
         row_lower = " ".join(row).lower()
-        if any(kw in row_lower for kw in header_hints):
+        if not any(kw in row_lower for kw in _HEADER_HINTS):
+            continue
+        if fallback is None:
+            fallback = i
+        col_url, col_reach = _header_columns(row)
+        if col_url is not None and col_reach is not None:
             return i
-    return None
+    return fallback
 
 
 def _collect_url_rows(
@@ -232,15 +262,31 @@ def _read_color_grid(ws, a1_range: str) -> list[list[Optional[tuple[float, float
         "get",
         f"https://sheets.googleapis.com/v4/spreadsheets/{ws.spreadsheet_id}",
         params={
-            "ranges": f"{ws.title}!{a1_range}",
-            "fields": "sheets(data(rowData(values(effectiveFormat(backgroundColor)))))",
+            "ranges": f"{_quote_sheet_title(ws.title)}!{a1_range}",
+            "fields": (
+                "sheets(properties(sheetId),"
+                "data(rowData(values(effectiveFormat(backgroundColor)))))"
+            ),
         },
     )
     data = resp.json()
     sheets = data.get("sheets", [])
     if not sheets:
         return []
-    grid_data = sheets[0].get("data", [])
+    # Ответ содержит все листы книги. sheets[0] — это первый лист, а не текущий,
+    # и его цвета помечали строки на остальных вкладках как «удалённые».
+    matched = None
+    for sheet in sheets:
+        props = sheet.get("properties") or {}
+        if props.get("sheetId") == ws.id:
+            matched = sheet
+            break
+    if matched is None:
+        with_data = [sheet for sheet in sheets if sheet.get("data")]
+        matched = with_data[0] if len(with_data) == 1 else None
+    if matched is None:
+        return []
+    grid_data = matched.get("data") or []
     if not grid_data:
         return []
     row_data = grid_data[0].get("rowData", [])
@@ -278,33 +324,35 @@ async def update_google_sheet(
     all_changes: list[RowChange] = []
 
     for ws in sh.worksheets():
+      try:
         logger.info("gs updater: processing sheet '%s'", ws.title)
 
-        # Читаем значения — сразу весь верх листа, достаточно и для больших МП.
         # UNFORMATTED_VALUE отдаёт числа как числа, а не как форматированные строки.
         values = ws.get(
-            "A1:Z200",
+            _SHEET_READ_RANGE,
             value_render_option="UNFORMATTED_VALUE",
         )
         grid = _cells_to_grid(values)
         if not grid:
             logger.info("gs updater: sheet '%s' is empty, skipping", ws.title)
+            stats.sheets_skipped.append(f"{ws.title}: пустая")
             continue
 
         header_row = _find_header_row(grid)
         if header_row is None:
             logger.info("gs updater: sheet '%s' no header, skipping", ws.title)
+            stats.sheets_skipped.append(f"{ws.title}: нет шапки")
             continue
 
         headers = grid[header_row]
-        col_url = find_col(headers, POST_URL_KEYWORDS, exclude_keywords=("канал", "channel", "профил"))
-        col_reach = find_col(headers, REACH_FACT_KEYWORDS, exclude_keywords=("план", "прогноз", "ожидаем", "plan"))
+        col_url, col_reach = _header_columns(headers)
 
         if col_url is None or col_reach is None:
             logger.warning(
                 "gs updater: sheet '%s' col_url=%s col_reach=%s — не найдены нужные колонки",
                 ws.title, col_url, col_reach,
             )
+            stats.sheets_skipped.append(f"{ws.title}: нет колонки ссылки или охвата")
             continue
 
         logger.info(
@@ -314,7 +362,7 @@ async def update_google_sheet(
 
         # Читаем цвета — чтобы уважать deleted-помеченные строки.
         try:
-            color_grid = _read_color_grid(ws, f"A1:Z{len(grid)}")
+            color_grid = _read_color_grid(ws, f"A1:AZ{len(grid)}")
             deleted_rows = _find_deleted_rows(color_grid, header_row, col_reach)
             if deleted_rows:
                 logger.info(
@@ -328,7 +376,9 @@ async def update_google_sheet(
         url_rows, skipped_deleted = _collect_url_rows(grid, header_row, col_url, deleted_rows)
         if not url_rows and not skipped_deleted:
             logger.info("gs updater: sheet '%s' no URLs found", ws.title)
+            stats.sheets_skipped.append(f"{ws.title}: нет ссылок на посты")
             continue
+        stats.sheets_with_posts.append(ws.title)
 
         stats.skipped_deleted += len(skipped_deleted)
         logger.info(
@@ -367,13 +417,13 @@ async def update_google_sheet(
                 # Оба есть — перезаписываем новым, жёлтый.
                 action = "updated"
                 stats.updated += 1
-                value_updates.append({"range": f"'{ws.title}'!{cell_a1}", "values": [[api_views]]})
+                value_updates.append({"range": f"{_quote_sheet_title(ws.title)}!{cell_a1}", "values": [[api_views]]})
                 format_requests.append({"range": cell_a1, "format": {"backgroundColor": COLOR_UPDATED}})
             elif not old_has_value and api_has_value:
                 # Ячейка была пуста — пишем впервые, жёлтый.
                 action = "updated"
                 stats.updated += 1
-                value_updates.append({"range": f"'{ws.title}'!{cell_a1}", "values": [[api_views]]})
+                value_updates.append({"range": f"{_quote_sheet_title(ws.title)}!{cell_a1}", "values": [[api_views]]})
                 format_requests.append({"range": cell_a1, "format": {"backgroundColor": COLOR_UPDATED}})
             elif old_has_value and not api_has_value:
                 # В ячейке было число, API молчит или дал 0 — оставляем как есть, серый.
@@ -418,5 +468,8 @@ async def update_google_sheet(
         if format_requests:
             ws.batch_format(format_requests)
             logger.info("gs updater: applied %d format ops to '%s'", len(format_requests), ws.title)
+      except Exception as e:
+        logger.exception("gs updater: sheet '%s' failed", ws.title)
+        stats.sheets_skipped.append(f"{ws.title}: {type(e).__name__}")
 
     return stats, all_changes
