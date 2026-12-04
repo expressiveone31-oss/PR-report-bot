@@ -409,6 +409,13 @@ async def _try_update_live_google_sheet(
         f"🌸 Розовый ({stats.skipped_deleted}) — ручная пометка «удалён», не тронули",
         parse_mode=None,
     )
+    if stats.sheets_with_posts or stats.sheets_skipped:
+        lines = []
+        if stats.sheets_with_posts:
+            lines.append("Вкладки с постами: " + ", ".join(stats.sheets_with_posts))
+        if stats.sheets_skipped:
+            lines.append("Без обновления: " + "; ".join(stats.sheets_skipped))
+        await message.answer("\n".join(lines), parse_mode=None)
     await message.answer(url, parse_mode=None)
     return True
 

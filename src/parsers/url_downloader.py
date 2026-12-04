@@ -45,12 +45,6 @@ def _extract_google_sheets_id(url: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
-def _extract_google_sheets_gid(url: str) -> Optional[str]:
-    """Извлекает gid (id вкладки) из URL, если есть."""
-    match = re.search(r"[#&?]gid=(\d+)", url)
-    return match.group(1) if match else None
-
-
 async def _download_google_sheets(session: aiohttp.ClientSession, url: str) -> DownloadResult:
     """Скачивает Google Sheets как xlsx через export endpoint."""
     spreadsheet_id = _extract_google_sheets_id(url)
@@ -60,15 +54,12 @@ async def _download_google_sheets(session: aiohttp.ClientSession, url: str) -> D
             error="Не удалось найти ID таблицы в ссылке Google Sheets",
         )
 
-    # Формируем URL для экспорта в xlsx
+    # Без gid: параметр оставляет в xlsx только открытую вкладку,
+    # и /update не видит остальные листы медиаплана.
     export_url = (
         f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export?format=xlsx"
     )
-    gid = _extract_google_sheets_gid(url)
-    if gid:
-        export_url += f"&gid={gid}"
-
-    logger.info(f"Google Sheets: downloading id={spreadsheet_id}, gid={gid}")
+    logger.info(f"Google Sheets: downloading id={spreadsheet_id}, all sheets")
 
     try:
         async with session.get(
