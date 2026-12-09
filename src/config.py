@@ -9,7 +9,25 @@ TGSTAT_TOKEN = os.getenv("TGSTAT_TOKEN")
 TELEMETR_TOKEN = os.getenv("TELEMETR_TOKEN")
 HIKERAPI_TOKEN = os.getenv("HIKERAPI_TOKEN")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.4")  # актуальная модель OpenAI
+# Повседневная модель OpenAI. GPT-6.2 Sol дешевле прежнего gpt-5.4
+# и лучше пишет короткие тексты. Флагман gpt-6.2-astra для этих задач избыточен.
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
+
+
+def completion_kwargs(model: str | None = None, *, temperature: float | None = None) -> dict:
+    """Параметры chat.completions, которые выбранная модель принимает.
+
+    GPT-6.2 отклоняет temperature. Короткий reasoning_effort держит разбор
+    таблицы и пост в пределах таймаута бота.
+    """
+    chosen = model or OPENAI_MODEL
+    kwargs: dict = {"model": chosen}
+    if chosen.startswith("gpt-6"):
+        kwargs["reasoning_effort"] = "low"
+        return kwargs
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    return kwargs
 REDIS_URL = os.getenv("REDIS_URL", "")
 BOT_ENV = os.getenv("BOT_ENV", "production").lower()
 ALLOW_MEMORY_STORAGE_DEV = os.getenv("ALLOW_MEMORY_STORAGE_DEV", "") == "1"

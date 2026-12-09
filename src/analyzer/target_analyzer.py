@@ -5,7 +5,7 @@
 
 import logging
 from openai import AsyncOpenAI
-from src.config import OPENAI_API_KEY, OPENAI_MODEL
+from src.config import OPENAI_API_KEY, completion_kwargs
 from src.parsers.target_mp import TargetMediaPlan, TargetRow
 
 logger = logging.getLogger(__name__)
@@ -147,12 +147,11 @@ async def analyze_target_campaign(mp: TargetMediaPlan) -> str:
 текст"""
 
     response = await client.chat.completions.create(
-        model=OPENAI_MODEL,
+        **completion_kwargs(temperature=0.4),
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_message},
         ],
-        temperature=0.4,
         timeout=120,
     )
 

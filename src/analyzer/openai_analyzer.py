@@ -4,7 +4,7 @@ OpenAI модуль — анализирует собранные данные �
 
 import asyncio
 from openai import AsyncOpenAI
-from src.config import OPENAI_API_KEY, OPENAI_MODEL
+from src.config import OPENAI_API_KEY, completion_kwargs
 
 client = AsyncOpenAI(api_key=OPENAI_API_KEY)
 
@@ -453,12 +453,11 @@ async def analyze_campaign(
 
     # Запускаем акценты и анализ комментариев параллельно
     accent_coro = client.chat.completions.create(
-        model=OPENAI_MODEL,
+        **completion_kwargs(temperature=0.4),
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_message},
         ],
-        temperature=0.4,
         timeout=120,
     )
 
@@ -553,12 +552,11 @@ async def _analyze_comments(posts_with_comments: list[dict]) -> str:
     )
 
     response = await client.chat.completions.create(
-        model=OPENAI_MODEL,
+        **completion_kwargs(temperature=0.4),
         messages=[
             {"role": "system", "content": "Ты аналитик Digital PR агентства. Пиши коротко, по делу, нейтрально на русском языке."},
             {"role": "user", "content": user_message},
         ],
-        temperature=0.4,
         timeout=60,
     )
 

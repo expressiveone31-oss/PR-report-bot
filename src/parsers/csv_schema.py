@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from openai import AsyncOpenAI
-from src.config import OPENAI_API_KEY, OPENAI_MODEL
+from src.config import OPENAI_API_KEY, completion_kwargs
 
 logger = logging.getLogger(__name__)
 client = AsyncOpenAI(api_key=OPENAI_API_KEY)
@@ -91,12 +91,11 @@ async def detect_schema(content: str) -> CsvSchema:
     logger.info(f"CSV schema detection: {len(rows)} rows total, sending first {len(sample_rows)} to GPT")
 
     response = await client.chat.completions.create(
-        model=OPENAI_MODEL,
+        **completion_kwargs(temperature=0),
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"CSV (первые строки):\n{sample_text}"},
         ],
-        temperature=0,
         timeout=30,
     )
 
