@@ -21,7 +21,8 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.client.default import DefaultBotProperties
 
-from src.config import TELEGRAM_BOT_TOKEN
+from src.access import AllowlistMiddleware
+from src.config import ALLOWED_TELEGRAM_IDS, TELEGRAM_BOT_TOKEN
 from src.orchestrator import process_links, process_mediaplan, process_mediaplan_full
 
 
@@ -43,6 +44,9 @@ bot = Bot(
     default=DefaultBotProperties(parse_mode=None),
 )
 dp = Dispatcher(storage=MemoryStorage())
+_allowlist = AllowlistMiddleware(ALLOWED_TELEGRAM_IDS)
+dp.message.outer_middleware(_allowlist)
+dp.callback_query.outer_middleware(_allowlist)
 
 
 class ReportStates(StatesGroup):
@@ -1497,6 +1501,16 @@ async def _shutdown(sig_name: str) -> None:
 async def main() -> None:
     import signal
 
+    if ALLOWED_TELEGRAM_IDS:
+        logger.info(
+            "Telegram allowlist: %s",
+            ", ".join(str(user_id) for user_id in sorted(ALLOWED_TELEGRAM_IDS)),
+        )
+    else:
+        logger.error(
+            "ALLOWED_TELEGRAM_IDS is empty — every user will be rejected. "
+            "Set comma-separated Telegram user ids and redeploy."
+        )
     logger.info("Bot starting...")
     try:
         await _set_bot_commands()

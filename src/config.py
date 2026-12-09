@@ -1,6 +1,8 @@
 import os
 from dotenv import load_dotenv
 
+from src.access import parse_allowed_telegram_ids
+
 load_dotenv()
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -33,3 +35,7 @@ TWITTER_PROVIDER = os.getenv("TWITTER_PROVIDER", "twitter-api45")
 # Если задано и то и то — приоритет у _JSON.
 GOOGLE_SERVICE_ACCOUNT_JSON = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "")
 GOOGLE_SERVICE_ACCOUNT_KEY_PATH = os.getenv("GOOGLE_SERVICE_ACCOUNT_KEY_PATH", "")
+
+# Кто может писать боту. Пустой список — отказ всем.
+# Пример: ALLOWED_TELEGRAM_IDS=123456789,987654321
+ALLOWED_TELEGRAM_IDS = parse_allowed_telegram_ids(os.getenv("ALLOWED_TELEGRAM_IDS", ""))
