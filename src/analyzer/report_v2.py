@@ -10,7 +10,7 @@ from typing import Optional
 
 from openai import AsyncOpenAI
 
-from src.config import OPENAI_API_KEY, OPENAI_MODEL
+from src.config import OPENAI_API_KEY, OPENAI_MODEL, completion_kwargs
 
 logger = logging.getLogger(__name__)
 client = AsyncOpenAI(api_key=OPENAI_API_KEY)
@@ -508,9 +508,8 @@ async def _brief_summary(project_name: str, metrics: ReportMetrics, superresults
     try:
         logger.info("Generating brief summary via OpenAI: model=%s", OPENAI_MODEL)
         response = await client.chat.completions.create(
-            model=OPENAI_MODEL,
+            **completion_kwargs(temperature=0.3),
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.3,
             timeout=45,
         )
         result = (response.choices[0].message.content or "").strip()

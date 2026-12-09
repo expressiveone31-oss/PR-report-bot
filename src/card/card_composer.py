@@ -20,6 +20,7 @@ from typing import Optional
 
 from src.card.kinopoisk_card import CardData, CardRow
 from src.card.yandex_music_cover import YandexMusicCoverData, YandexMusicMetric
+from src.config import completion_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -373,7 +374,7 @@ async def compose_card_ai(
     total_reach: int,
     total_posts: int,
     openai_client=None,
-    model: str = "gpt-4o-mini",
+    model: str | None = None,
 ) -> Optional[CardData]:
     """
     Пробует собрать CardData через OpenAI. Возвращает None если что-то пошло не так.
@@ -400,12 +401,11 @@ async def compose_card_ai(
 
     try:
         resp = await openai_client.chat.completions.create(
-            model=model,
+            **completion_kwargs(model, temperature=0.6),
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(user_input, ensure_ascii=False)},
             ],
-            temperature=0.6,
             timeout=30,
             response_format={"type": "json_object"},
         )
@@ -532,7 +532,7 @@ FREETEXT_SYSTEM_PROMPT = """Ты — редактор карточки для б
 async def compose_card_from_text(
     text: str,
     openai_client=None,
-    model: str = "gpt-4o-mini",
+    model: str | None = None,
 ) -> Optional[CardData]:
     """
     Разбирает свободный текст пользователя и превращает в CardData через OpenAI.
@@ -559,12 +559,11 @@ async def compose_card_from_text(
 
     try:
         resp = await openai_client.chat.completions.create(
-            model=model,
+            **completion_kwargs(model, temperature=0.3),
             messages=[
                 {"role": "system", "content": FREETEXT_SYSTEM_PROMPT},
                 {"role": "user", "content": text},
             ],
-            temperature=0.3,
             timeout=45,
             response_format={"type": "json_object"},
         )
@@ -841,7 +840,7 @@ def _music_cover_from_preview_text(text: str) -> Optional[YandexMusicCoverData]:
 async def compose_music_cover_from_text(
     text: str,
     openai_client=None,
-    model: str = "gpt-4o-mini",
+    model: str | None = None,
 ) -> YandexMusicCoverData:
     """Собирает обложку Яндекс Музыки полностью локально, без LLM."""
     del openai_client, model
@@ -962,7 +961,7 @@ async def revise_card_from_text(
     current: CardData,
     edits_text: str,
     openai_client=None,
-    model: str = "gpt-4o-mini",
+    model: str | None = None,
 ) -> Optional[CardData]:
     """
     Принимает текущую карточку и свободный текст правок. Возвращает новую
@@ -998,12 +997,11 @@ async def revise_card_from_text(
 
     try:
         resp = await openai_client.chat.completions.create(
-            model=model,
+            **completion_kwargs(model, temperature=0.2),
             messages=[
                 {"role": "system", "content": REVISE_SYSTEM_PROMPT},
                 {"role": "user", "content": user_message},
             ],
-            temperature=0.2,
             timeout=45,
             response_format={"type": "json_object"},
         )

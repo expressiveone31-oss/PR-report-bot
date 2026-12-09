@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 from aiogram.types import MessageEntity
 
 from main import message_to_external_markdown
-from src.analyzer.external_analyzer import generate_external_post, word_count
+from src.analyzer.external_analyzer import SYSTEM_PROMPT, generate_external_post, word_count
 
 
 def response(content: str):
@@ -29,6 +29,23 @@ class ExternalAnalyzerTests(unittest.IsolatedAsyncioTestCase):
             message_to_external_markdown(message),
             "🔥 [Канал](https://example.com/channel) принёс результат",
         )
+
+    def test_opening_is_a_rewrite_not_a_verbatim_paste(self):
+        self.assertNotIn("почти дословно", SYSTEM_PROMPT)
+        self.assertIn("Не вставляй черновик дословно", SYSTEM_PROMPT)
+        self.assertIn("нативную интеграцию", SYSTEM_PROMPT)
+        self.assertIn("уличного интервью", SYSTEM_PROMPT)
+        self.assertIn("Не добавляй места", SYSTEM_PROMPT)
+
+    @patch("src.analyzer.external_analyzer.client.chat.completions.create", new_callable=AsyncMock)
+    async def test_sends_raw_description_for_the_model_to_rewrite(self, create):
+        create.return_value = response("Готовый пост")
+        draft = "В ноябре дропнули пост у блогера Патрики ТВ."
+        result = await generate_external_post("Внутренний отчёт", draft)
+        self.assertEqual(result, "Готовый пост")
+        user_message = create.await_args.kwargs["messages"][1]["content"]
+        self.assertIn(draft, user_message)
+        self.assertIn("Не вставляй черновик дословно", create.await_args.kwargs["messages"][0]["content"])
 
     @patch("src.analyzer.external_analyzer.client.chat.completions.create", new_callable=AsyncMock)
     async def test_returns_first_post_when_word_count_is_valid(self, create):
