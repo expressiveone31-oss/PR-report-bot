@@ -55,6 +55,31 @@ class MediaPlan:
         return sum(p.cost or 0 for p in self.paid_posts)
 
 
+def merge_mediaplans(plans: list[MediaPlan]) -> MediaPlan:
+    """Склеивает медиапланы с нескольких вкладок. Один и тот же URL берётся один раз."""
+    merged = MediaPlan()
+    seen_urls: set[str] = set()
+    totals: list[Optional[int]] = []
+
+    for plan in plans:
+        totals.append(plan.mp_total_actual_reach)
+        for post in plan.paid_posts + plan.organic_posts:
+            url = (post.post_url or "").strip()
+            key = url.casefold()
+            if key and key in seen_urls:
+                continue
+            if key:
+                seen_urls.add(key)
+            if post.is_organic:
+                merged.organic_posts.append(post)
+            else:
+                merged.paid_posts.append(post)
+
+    if totals and all(total is not None for total in totals):
+        merged.mp_total_actual_reach = sum(total or 0 for total in totals)
+    return merged
+
+
 def _detect_platform(url: str) -> str:
     url = url.lower()
     if "vk.com" in url or "vk.ru" in url:

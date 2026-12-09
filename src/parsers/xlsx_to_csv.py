@@ -1,6 +1,6 @@
 """
 Конвертер Excel (.xlsx) → CSV строка.
-Читает только первую вкладку.
+Читает все вкладки.
 Сохраняет значения ячеек как есть, формулы заменяет на cached_value.
 """
 
@@ -12,35 +12,10 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
-def xlsx_bytes_to_csv(xlsx_bytes: bytes) -> tuple[str, str]:
-    """
-    Конвертирует xlsx-файл в CSV строку.
-    Возвращает (csv_content, sheet_name).
-    """
-    import openpyxl
-
-    wb = openpyxl.load_workbook(
-        io.BytesIO(xlsx_bytes),
-        read_only=True,
-        data_only=True,   # берём cached значения, не формулы
-        keep_links=False,
-    )
-
-    sheet = wb.worksheets[0]
-    sheet_name = sheet.title
-    # dims недоступен в ReadOnlyWorksheet начиная с некоторых версий openpyxl,
-    # поэтому ловим AttributeError и просто пропускаем логирование dimensions
-    try:
-        dims = sheet.dimensions
-    except AttributeError:
-        dims = "n/a (read-only mode)"
-    logger.info(f"xlsx: reading sheet '{sheet_name}', dims={dims}")
-
+def _sheet_to_csv(sheet) -> str:
     output = io.StringIO()
     writer = csv.writer(output)
-
     for row in sheet.iter_rows(values_only=True):
-        # Конвертируем каждую ячейку в строку
         str_row = []
         for cell in row:
             if cell is None:
@@ -54,6 +29,41 @@ def xlsx_bytes_to_csv(xlsx_bytes: bytes) -> tuple[str, str]:
             else:
                 str_row.append(str(cell))
         writer.writerow(str_row)
+    return output.getvalue()
 
-    wb.close()
-    return output.getvalue(), sheet_name
+
+def xlsx_bytes_to_csv_sheets(xlsx_bytes: bytes) -> list[tuple[str, str]]:
+    """Конвертирует каждую вкладку xlsx в CSV. Возвращает [(sheet_name, csv)]."""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(
+        io.BytesIO(xlsx_bytes),
+        read_only=True,
+        data_only=True,   # берём cached значения, не формулы
+        keep_links=False,
+    )
+    sheets: list[tuple[str, str]] = []
+    try:
+        for sheet in wb.worksheets:
+            try:
+                dims = sheet.dimensions
+            except AttributeError:
+                dims = "n/a (read-only mode)"
+            content = _sheet_to_csv(sheet)
+            logger.info(f"xlsx: reading sheet '{sheet.title}', dims={dims}, len={len(content)}")
+            if content.strip():
+                sheets.append((sheet.title, content))
+    finally:
+        wb.close()
+    return sheets
+
+
+def xlsx_bytes_to_csv(xlsx_bytes: bytes) -> tuple[str, str]:
+    """
+    Конвертирует первую непустую вкладку xlsx в CSV.
+    Возвращает (csv_content, sheet_name).
+    """
+    sheets = xlsx_bytes_to_csv_sheets(xlsx_bytes)
+    if not sheets:
+        return "", ""
+    return sheets[0][1], sheets[0][0]

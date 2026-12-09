@@ -244,6 +244,26 @@ async def cmd_test_comments(message: Message, state: FSMContext) -> None:
             await message.answer("\n".join(lines), parse_mode=None)
 
 
+def _google_sheets_editor_hint() -> str:
+    """Адрес сервисного аккаунта, которому нужно расшарить таблицу."""
+    try:
+        from src.parsers.google_sheets_client import get_service_account_email
+        email = get_service_account_email()
+    except Exception as exc:
+        logger.warning("Cannot read Google service account email: %s", exc)
+        email = None
+    if not email:
+        return (
+            "Прямая запись в Google Sheets не настроена: нет сервисного аккаунта. "
+            "Могу обновить файл и прислать его обратно."
+        )
+    return (
+        "Чтобы записать охваты прямо в Google-таблицу, открой ей доступ "
+        "«Редактор» для этого адреса:\n"
+        f"{email}"
+    )
+
+
 @dp.message(Command("update"))
 async def cmd_update(message: Message, state: FSMContext) -> None:
     """Режим обновления охватов в xlsx."""
@@ -255,6 +275,7 @@ async def cmd_update(message: Message, state: FSMContext) -> None:
         "Если файл — верну обновлённый с пометкой *\\_updated* в имени.",
         parse_mode="Markdown",
     )
+    await message.answer(_google_sheets_editor_hint(), parse_mode=None)
     await state.set_state(UpdateStates.waiting_xlsx)
 
 
@@ -641,6 +662,50 @@ async def external_report_wrong_input(message: Message, state: FSMContext) -> No
     )
 
 
+async def _parse_posev_sheets(
+    message: Message,
+    sheets: list[tuple[str, str]],
+) -> tuple[object, list[str]] | tuple[None, list[str]]:
+    """Разбирает каждую вкладку с публикациями и склеивает их в один медиаплан."""
+    from src.parsers.mediaplan import MediaPlan, merge_mediaplans
+    from src.parsers.universal_mp import parse_mediaplan_auto
+
+    parsed = await asyncio.gather(
+        *[parse_mediaplan_auto(content) for _, content in sheets],
+        return_exceptions=True,
+    )
+    plans: list[MediaPlan] = []
+    used: list[str] = []
+    errors: list[str] = []
+    for (name, _), result in zip(sheets, parsed):
+        if isinstance(result, Exception):
+            logger.error("MP parse error on sheet %s: %s", name, result, exc_info=result)
+            errors.append(f"«{name}»: {result}")
+            continue
+        sheet_mp, _schema = result
+        if not sheet_mp.paid_posts and not sheet_mp.organic_posts:
+            errors.append(f"«{name}»: не нашёл публикаций")
+            continue
+        plans.append(sheet_mp)
+        used.append(name)
+
+    if not plans:
+        detail = "\n".join(errors) if errors else "нет вкладок с публикациями"
+        await message.answer(
+            f"Не удалось разобрать МП.\n\n{detail}\n\n"
+            "Попробуй скинуть ссылки вручную — напиши /sumup",
+            parse_mode=None,
+        )
+        return None, []
+
+    if errors:
+        await message.answer(
+            "Часть вкладок пропустил:\n" + "\n".join(errors),
+            parse_mode=None,
+        )
+    return merge_mediaplans(plans), used
+
+
 # ШАГ 0а — получили CSV медиаплана
 @dp.message(ReportStates.waiting_csv_or_links, F.document)
 async def got_csv_mediaplan(message: Message, state: FSMContext) -> None:
@@ -659,79 +724,92 @@ async def got_csv_mediaplan(message: Message, state: FSMContext) -> None:
     # Название проекта из имени файла
     project_name = os.path.splitext(doc.file_name)[0].strip()
 
-    # Конвертируем xlsx → csv если нужно
-    if fname.endswith(".xlsx"):
-        try:
-            from src.parsers.xlsx_to_csv import xlsx_bytes_to_csv
-            content, sheet_name = xlsx_bytes_to_csv(raw_bytes)
-            logger.info(f"xlsx converted: sheet='{sheet_name}', len={len(content)}")
-        except Exception as e:
-            logger.error(f"xlsx conversion error: {e}", exc_info=True)
-            await message.answer(f"Не удалось прочитать Excel-файл: {e}", parse_mode=None)
+    # Конвертируем xlsx → csv по каждой вкладке
+    try:
+        if fname.endswith(".xlsx"):
+            from src.parsers.xlsx_to_csv import xlsx_bytes_to_csv_sheets
+            sheets = xlsx_bytes_to_csv_sheets(raw_bytes)
+            logger.info("xlsx converted: %s sheets", len(sheets))
+        else:
+            sheets = [(project_name, raw_bytes.decode("utf-8-sig"))]
+    except Exception as e:
+        logger.error(f"xlsx conversion error: {e}", exc_info=True)
+        await message.answer(f"Не удалось прочитать Excel-файл: {e}", parse_mode=None)
+        return
+
+    if not sheets:
+        await message.answer("В файле нет данных.", parse_mode=None)
+        return
+
+    from src.updater.common import content_has_post_url
+    posev_sheets = [(name, content) for name, content in sheets if content_has_post_url(content)]
+    sheet_names: list[str] = []
+
+    if posev_sheets:
+        mp, sheet_names = await _parse_posev_sheets(message, posev_sheets)
+        if mp is None:
             return
     else:
-        content = raw_bytes.decode("utf-8-sig")
+        content = sheets[0][1]
+        mp_type = _detect_mp_type(content)
+        logger.info(f"MP type detected: {mp_type}")
 
-    # Автодетекция типа МП: таргет или посев
-    mp_type = _detect_mp_type(content)
-    logger.info(f"MP type detected: {mp_type}")
+        if mp_type == "target":
+            # Таргет/перфоманс МП — без API-запросов
+            from src.parsers.target_mp import parse_target_mp
+            from src.analyzer.target_analyzer import analyze_target_campaign
 
-    if mp_type == "target":
-        # Таргет/перфоманс МП — без API-запросов
-        from src.parsers.target_mp import parse_target_mp
-        from src.analyzer.target_analyzer import analyze_target_campaign
+            try:
+                target_mp = parse_target_mp(content, project_name=project_name)
+            except Exception as e:
+                logger.error(f"Target MP parse error: {e}", exc_info=True)
+                await message.answer(f"Не удалось разобрать таргет-МП: {e}", parse_mode=None)
+                return
 
-        try:
-            target_mp = parse_target_mp(content, project_name=project_name)
-        except Exception as e:
-            logger.error(f"Target MP parse error: {e}", exc_info=True)
-            await message.answer(f"Не удалось разобрать таргет-МП: {e}", parse_mode=None)
+            if not target_mp.channel_rows:
+                await message.answer(
+                    "Не нашёл фактических данных в МП — похоже это прогнозный план.\n\n"
+                    "Скинь МП с заполненными колонками «Факт».",
+                    parse_mode=None,
+                )
+                return
+
+            summary_lines = [
+                f"Проект: {project_name}",
+                f"Тип: таргет/перфоманс кампания",
+                f"Каналов: {len(target_mp.channel_rows)}",
+                "",
+                "Каналы:",
+            ]
+            for r in target_mp.channel_rows:
+                summary_lines.append(f"• {r.channel}" + (f" / {r.target[:50]}" if r.target else ""))
+
+            await message.answer("\n".join(summary_lines), parse_mode=None)
+            await message.answer("Формирую отчёт...", parse_mode=None)
+
+            try:
+                result = await analyze_target_campaign(target_mp)
+            except Exception as e:
+                logger.error(f"Target analysis error: {e}", exc_info=True)
+                await message.answer("Ошибка при анализе. Попробуй ещё раз (/sumup).", parse_mode=None)
+                return
+
+            await state.clear()
+            for chunk in send_long(result):
+                await message.answer(chunk, parse_mode=None)
             return
 
-        if not target_mp.channel_rows:
+        try:
+            from src.parsers.universal_mp import parse_mediaplan_auto
+            mp, _schema = await parse_mediaplan_auto(content)
+        except Exception as e:
+            logger.error(f"MP parse error: {e}", exc_info=True)
             await message.answer(
-                "Не нашёл фактических данных в МП — похоже это прогнозный план.\n\n"
-                "Скинь МП с заполненными колонками «Факт».",
+                f"Не удалось разобрать МП: {e}\n\nПопробуй скинуть ссылки вручную — напиши /sumup",
                 parse_mode=None,
             )
             return
-
-        summary_lines = [
-            f"Проект: {project_name}",
-            f"Тип: таргет/перфоманс кампания",
-            f"Каналов: {len(target_mp.channel_rows)}",
-            "",
-            "Каналы:",
-        ]
-        for r in target_mp.channel_rows:
-            summary_lines.append(f"• {r.channel}" + (f" / {r.target[:50]}" if r.target else ""))
-
-        await message.answer("\n".join(summary_lines), parse_mode=None)
-        await message.answer("Формирую отчёт...", parse_mode=None)
-
-        try:
-            result = await analyze_target_campaign(target_mp)
-        except Exception as e:
-            logger.error(f"Target analysis error: {e}", exc_info=True)
-            await message.answer("Ошибка при анализе. Попробуй ещё раз (/sumup).", parse_mode=None)
-            return
-
-        await state.clear()
-        for chunk in send_long(result):
-            await message.answer(chunk, parse_mode=None)
-        return
-
-    # Посевной МП — с API-запросами
-    try:
-        from src.parsers.universal_mp import parse_mediaplan_auto
-        mp, schema = await parse_mediaplan_auto(content)
-    except Exception as e:
-        logger.error(f"MP parse error: {e}", exc_info=True)
-        await message.answer(
-            f"Не удалось разобрать МП: {e}\n\nПопробуй скинуть ссылки вручную — напиши /sumup",
-            parse_mode=None,
-        )
-        return
+        sheet_names = [sheets[0][0]]
 
     if not mp.paid_posts:
         await message.answer(
@@ -750,9 +828,13 @@ async def got_csv_mediaplan(message: Message, state: FSMContext) -> None:
         f"Paid-постов: {paid_count}  |  Органика: {organic_count} постов",
         f"Плановый охват: {total_plan:,}",
         f"Бюджет размещений: {total_budget:,.0f} руб.",
+    ]
+    if len(sheet_names) > 1:
+        summary_lines.append("Вкладки: " + ", ".join(sheet_names))
+    summary_lines.extend([
         "",
         "Paid-посты из МП:",
-    ]
+    ])
     for p in mp.paid_posts:
         summary_lines.append(f"• {p.name} — план {p.planned_reach:,} — {p.post_url}")
 

@@ -70,6 +70,14 @@ def detect_platform(url: str) -> str:
     return "unknown"
 
 
+def content_has_post_url(content: str) -> bool:
+    """Есть ли в тексте ссылка на конкретную публикацию, а не на канал или файл."""
+    for url in re.findall(r"https?://[^\s,\"']+", content or ""):
+        if is_post_url(url):
+            return True
+    return False
+
+
 def is_post_url(url: str) -> bool:
     """Проверяет что ссылка ведёт на конкретный пост, а не на канал."""
     url = url.strip().lower()
