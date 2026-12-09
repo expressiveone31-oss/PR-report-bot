@@ -79,7 +79,7 @@ class ExternalStates(StatesGroup):
 def _detect_mp_type(content: str) -> str:
     """
     Определяет тип МП: 'target' или 'posev'.
-    Таргет — есть колонки CPM, % отказа, CPC, нет ссылок на публикации.
+    Таргет бот не разбирает: такие таблицы отклоняются до любых запросов.
     Посев — есть ссылки на публикации t.me/vk.com/instagram.com.
     """
     content_lower = content.lower()
@@ -672,53 +672,16 @@ async def got_csv_mediaplan(message: Message, state: FSMContext) -> None:
     else:
         content = raw_bytes.decode("utf-8-sig")
 
-    # Автодетекция типа МП: таргет или посев
-    mp_type = _detect_mp_type(content)
-    logger.info(f"MP type detected: {mp_type}")
-
-    if mp_type == "target":
-        # Таргет/перфоманс МП — без API-запросов
-        from src.parsers.target_mp import parse_target_mp
-        from src.analyzer.target_analyzer import analyze_target_campaign
-
-        try:
-            target_mp = parse_target_mp(content, project_name=project_name)
-        except Exception as e:
-            logger.error(f"Target MP parse error: {e}", exc_info=True)
-            await message.answer(f"Не удалось разобрать таргет-МП: {e}", parse_mode=None)
-            return
-
-        if not target_mp.channel_rows:
-            await message.answer(
-                "Не нашёл фактических данных в МП — похоже это прогнозный план.\n\n"
-                "Скинь МП с заполненными колонками «Факт».",
-                parse_mode=None,
-            )
-            return
-
-        summary_lines = [
-            f"Проект: {project_name}",
-            f"Тип: таргет/перфоманс кампания",
-            f"Каналов: {len(target_mp.channel_rows)}",
-            "",
-            "Каналы:",
-        ]
-        for r in target_mp.channel_rows:
-            summary_lines.append(f"• {r.channel}" + (f" / {r.target[:50]}" if r.target else ""))
-
-        await message.answer("\n".join(summary_lines), parse_mode=None)
-        await message.answer("Формирую отчёт...", parse_mode=None)
-
-        try:
-            result = await analyze_target_campaign(target_mp)
-        except Exception as e:
-            logger.error(f"Target analysis error: {e}", exc_info=True)
-            await message.answer("Ошибка при анализе. Попробуй ещё раз (/sumup).", parse_mode=None)
-            return
-
-        await state.clear()
-        for chunk in send_long(result):
-            await message.answer(chunk, parse_mode=None)
+    # Таргет/перфоманс не разбираем и не отправляем во внешнюю модель.
+    if _detect_mp_type(content) == "target":
+        logger.info("MP type detected: target, refusing")
+        await message.answer(
+            "Это похоже на таргет или перфоманс-медиаплан. "
+            "Такие отчёты бот больше не собирает.\n\n"
+            "Пришли посевной медиаплан со ссылками на публикации "
+            "или напиши ссылки вручную.",
+            parse_mode=None,
+        )
         return
 
     # Посевной МП — с API-запросами
