@@ -99,6 +99,22 @@ class ExternalAnalyzerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(create.await_count, 1)
 
     @patch("src.analyzer.external_analyzer.client.chat.completions.create", new_callable=AsyncMock)
+    async def test_adds_organic_lines_when_the_model_skips_them(self, create):
+        create.return_value = response(
+            "Описание.\n\nВместо 100 просмотров получили 150.\n\n"
+            "Лучше всего отработали каналы:\n• Канал"
+        )
+        report = (
+            "Плановый paid-охват: 100\n"
+            "Фактический paid-охват: 150\n"
+            "Общий охват с органикой: 1 800\n"
+            "Органический охват: 300 просмотров\n"
+        )
+        result = await generate_external_post(report, "Описание.")
+        self.assertLess(result.index("Органический охват: 300 просмотров."), result.index("Лучше всего"))
+        self.assertLess(result.index("Общий охват с органикой: 1 800."), result.index("Лучше всего"))
+
+    @patch("src.analyzer.external_analyzer.client.chat.completions.create", new_callable=AsyncMock)
     async def test_renames_old_paid_results_heading(self, create):
         create.return_value = response("Вступление\n\nСильные paid-результаты:\n• Канал — 10 при плане 5")
         result = await generate_external_post("Внутренний отчёт с фактами")
@@ -134,6 +150,8 @@ class ExternalAnalyzerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.startswith("Продвигали аниме в развлекательных каналах."))
         self.assertIn("Вместо 100 просмотров получили 150.", result)
         self.assertIn("Превысили план на 50%.", result)
+        self.assertIn("Органический охват: 30 просмотров.", result)
+        self.assertIn("Общий охват с органикой: 180.", result)
         self.assertIn("Лучше всего отработали каналы:", result)
         self.assertIn("• [Paid](https://example.com/paid) — 150 просмотров при плане 100 (1,5× плана)", result)
         self.assertNotIn("Сильные paid-результаты:", result)

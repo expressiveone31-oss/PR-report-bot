@@ -50,8 +50,14 @@ SYSTEM_PROMPT = """Ты превращаешь внутренний отчёт �
 СТРУКТУРА ОБЯЗАТЕЛЬНА:
 1. Первые абзацы — утверждённое описание проекта. Поставь его дословно, с теми
    же абзацами. Не переписывай, не сокращай и не дополняй.
-2. Отдельным абзацем: плановый paid-охват, фактический paid-охват и перевыполнение
-   плана. При 178% выполнения пиши «превысили план на 78%», а не «на 178%».
+2. Сразу после описания — блок охвата, каждая цифра с новой строки:
+   плановый paid-охват, фактический paid-охват и перевыполнение плана.
+   При 178% выполнения пиши «превысили план на 78%», а не «на 178%».
+   Перевыполнение считай только по paid.
+   Затем отдельной строкой органический охват из строки «Органический охват».
+   Затем отдельной строкой фактический общий охват из строки
+   «Общий охват с органикой». Эти две строки не пропускай и не складывай
+   в paid-факт. Если строки в отчёте нет — не выдумывай число.
 3. Добавь блок с заголовком ровно «Лучше всего отработали каналы:». Под ним укажи
    1–3 самых сильных paid-результата с названиями, ссылками, фактом и планом.
    Не используй заголовок «Сильные paid-результаты:».
@@ -122,6 +128,8 @@ def _fallback_external_post(report: str, project_description: str) -> str:
     paid_plan = _report_value(report, "Плановый paid-охват")
     paid_actual = _report_value(report, "Фактический paid-охват")
     completion = _report_value(report, "Выполнение paid-плана")
+    organic = _report_value(report, "Органический охват")
+    total_with_organic = _report_value(report, "Общий охват с органикой")
     actual_cpv = _report_value(report, "Фактический CPV с учётом органики")
     planned_cpv = _report_value(report, "Плановый CPV")
 
@@ -136,6 +144,10 @@ def _fallback_external_post(report: str, project_description: str) -> str:
                 lines.append(f"Превысили план на {overperformance:.0f}%.")
             else:
                 lines.append(f"Выполнение плана составило {completion}.")
+    if organic:
+        lines.append(f"Органический охват: {organic}.")
+    if total_with_organic:
+        lines.append(f"Общий охват с органикой: {total_with_organic}.")
 
     strong_results = [
         line for line in _report_section_lines(report, "СВЕРХРЕЗУЛЬТАТЫ")
@@ -158,6 +170,24 @@ def _fallback_external_post(report: str, project_description: str) -> str:
     if organic_links:
         lines.extend(["", "Органические публикации:", *organic_links])
     return "\n".join(lines)
+
+
+def _ensure_organic_lines(post: str, report: str) -> str:
+    """Добавляет органику и общий охват, если модель их пропустила."""
+    organic = _report_value(report, "Органический охват")
+    total = _report_value(report, "Общий охват с органикой")
+    missing: list[str] = []
+    if organic and "органическ" not in post.casefold():
+        missing.append(f"Органический охват: {organic}.")
+    if total and "общий охват" not in post.casefold():
+        missing.append(f"Общий охват с органикой: {total}.")
+    if not missing:
+        return post
+    block = "\n".join(missing)
+    marker = "Лучше всего отработали каналы:"
+    if marker in post:
+        return post.replace(marker, f"{block}\n\n{marker}", 1)
+    return post.rstrip() + "\n\n" + block
 
 
 async def rewrite_project_description(draft: str) -> str:
@@ -215,6 +245,7 @@ async def generate_external_post(internal_report: str, project_description: str 
         return _fallback_external_post(internal_report, project_description)
     result = (response.choices[0].message.content or "").strip()
     result = result.replace("Сильные paid-результаты:", "Лучше всего отработали каналы:")
+    result = _ensure_organic_lines(result, internal_report)
     if not result:
         raise ValueError("OpenAI вернул пустой пост")
 
