@@ -5,7 +5,14 @@ from unittest.mock import AsyncMock, patch
 from aiogram.types import MessageEntity
 
 from main import message_to_external_markdown
-from src.analyzer.external_analyzer import SYSTEM_PROMPT, generate_external_post, word_count
+from src.analyzer.external_analyzer import (
+    DESCRIPTION_PROMPT,
+    SYSTEM_PROMPT,
+    classify_description_reply,
+    generate_external_post,
+    rewrite_project_description,
+    word_count,
+)
 
 
 def response(content: str):
@@ -30,22 +37,41 @@ class ExternalAnalyzerTests(unittest.IsolatedAsyncioTestCase):
             "🔥 [Канал](https://example.com/channel) принёс результат",
         )
 
-    def test_opening_is_a_rewrite_not_a_verbatim_paste(self):
-        self.assertNotIn("почти дословно", SYSTEM_PROMPT)
-        self.assertIn("Не вставляй черновик дословно", SYSTEM_PROMPT)
-        self.assertIn("нативную интеграцию", SYSTEM_PROMPT)
-        self.assertIn("уличного интервью", SYSTEM_PROMPT)
-        self.assertIn("Не добавляй места", SYSTEM_PROMPT)
+    def test_description_prompt_rewrites_and_post_prompt_keeps_it(self):
+        self.assertIn("Не вставляй его дословно", DESCRIPTION_PROMPT)
+        self.assertIn("нативную интеграцию", DESCRIPTION_PROMPT)
+        self.assertIn("уличного интервью", DESCRIPTION_PROMPT)
+        self.assertIn("Не добавляй места", DESCRIPTION_PROMPT)
+        self.assertIn("дословно", SYSTEM_PROMPT)
+        self.assertNotIn("Не вставляй черновик дословно", SYSTEM_PROMPT)
+        self.assertNotIn("Не вставляй его дословно", SYSTEM_PROMPT)
+
+    def test_description_reply_is_approve_reject_or_replace(self):
+        self.assertEqual(classify_description_reply("Да."), "approve")
+        self.assertEqual(classify_description_reply("  ок "), "approve")
+        self.assertEqual(classify_description_reply("Нет"), "reject")
+        own = "В ноябре дропнули пост у блогера Патрики ТВ."
+        self.assertEqual(classify_description_reply(own), "replace")
 
     @patch("src.analyzer.external_analyzer.client.chat.completions.create", new_callable=AsyncMock)
-    async def test_sends_raw_description_for_the_model_to_rewrite(self, create):
-        create.return_value = response("Готовый пост")
+    async def test_rewrites_description_before_the_report(self, create):
+        create.return_value = response("В ноябре реализовали нативную интеграцию.")
         draft = "В ноябре дропнули пост у блогера Патрики ТВ."
-        result = await generate_external_post("Внутренний отчёт", draft)
+        result = await rewrite_project_description(draft)
+        self.assertEqual(result, "В ноябре реализовали нативную интеграцию.")
+        self.assertEqual(create.await_args.kwargs["messages"][1]["content"], draft)
+        self.assertIn("Не вставляй его дословно", create.await_args.kwargs["messages"][0]["content"])
+
+    @patch("src.analyzer.external_analyzer.client.chat.completions.create", new_callable=AsyncMock)
+    async def test_keeps_approved_description_verbatim_in_the_post(self, create):
+        create.return_value = response("Готовый пост")
+        approved = "В ноябре реализовали нативную интеграцию у блогера Патрики ТВ."
+        result = await generate_external_post("Внутренний отчёт", approved)
         self.assertEqual(result, "Готовый пост")
         user_message = create.await_args.kwargs["messages"][1]["content"]
-        self.assertIn(draft, user_message)
-        self.assertIn("Не вставляй черновик дословно", create.await_args.kwargs["messages"][0]["content"])
+        self.assertIn(approved, user_message)
+        self.assertIn("УТВЕРЖДЁННОЕ ОПИСАНИЕ ПРОЕКТА", user_message)
+        self.assertIn("дословно", create.await_args.kwargs["messages"][0]["content"])
 
     @patch("src.analyzer.external_analyzer.client.chat.completions.create", new_callable=AsyncMock)
     async def test_returns_first_post_when_word_count_is_valid(self, create):
