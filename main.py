@@ -71,9 +71,18 @@ PICTURE_TEMPLATE_MUSIC = "music"
 
 
 class ExternalStates(StatesGroup):
-    """FSM /forexternal: принимаем полный внутренний отчёт частями."""
+    """FSM /forexternal: описание на утверждение, затем отчёт частями."""
     waiting_project_description = State()
+    waiting_description_approval = State()
     waiting_report_parts = State()
+
+
+_EXTERNAL_REPORT_PROMPT = (
+    "Теперь пришли внутренний отчёт из /sumup.\n\n"
+    "Если Telegram разбил его на несколько сообщений, отправляй все части подряд. "
+    "Когда закончишь, напиши «готово» или /готово.\n\n"
+    "После каждой части подтвержу, что сохранил её. Отменить — /cancel."
+)
 
 
 def _detect_mp_type(content: str) -> str:
@@ -547,12 +556,17 @@ async def cmd_forexternal(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
         "Опиши проект своими словами, можно черновиком: что продвигали, у кого "
-        "вышло и как это было устроено. Я перепишу текст в аккуратные первые "
-        "абзацы внешнего поста.\n\n"
+        "вышло и как это было устроено. Я пришлю отредактированный текст. "
+        "Если он не подойдёт, пришли свой вариант ещё раз — вставлю его как есть.\n\n"
         "Отменить — /cancel.",
         parse_mode=None,
     )
     await state.set_state(ExternalStates.waiting_project_description)
+
+
+async def _ask_for_external_report(message: Message, state: FSMContext, preface: str) -> None:
+    await message.answer(f"{preface}\n\n{_EXTERNAL_REPORT_PROMPT}", parse_mode=None)
+    await state.set_state(ExternalStates.waiting_report_parts)
 
 
 @dp.message(ExternalStates.waiting_project_description, F.text)
@@ -566,15 +580,75 @@ async def got_external_project_description(message: Message, state: FSMContext) 
         await message.answer("Пришли короткое описание проекта или /cancel.", parse_mode=None)
         return
 
-    await state.update_data(external_project_description=description)
+    await message.answer("Редактирую описание...", parse_mode=None)
+    try:
+        from src.analyzer.external_analyzer import rewrite_project_description
+        proposal = await rewrite_project_description(description)
+        note = "Если так и оставить — напиши «да»."
+    except Exception as e:
+        logger.warning("Project description rewrite failed: %s", e)
+        proposal = description
+        note = "Не получилось отредактировать, оставляю твой текст. Если так и оставить — напиши «да»."
+
+    await state.update_data(external_description_proposal=proposal)
+    await message.answer(proposal, parse_mode=None)
     await message.answer(
-        "Теперь пришли внутренний отчёт из /sumup.\n\n"
-        "Если Telegram разбил его на несколько сообщений, отправляй все части подряд. "
-        "Когда закончишь, напиши «готово» или /готово.\n\n"
-        "После каждой части подтвержу, что сохранил её. Отменить — /cancel.",
+        f"{note} Если нет — пришли свой текст, я вставлю его без правок.\n\n"
+        "Отменить — /cancel.",
         parse_mode=None,
     )
-    await state.set_state(ExternalStates.waiting_report_parts)
+    await state.set_state(ExternalStates.waiting_description_approval)
+
+
+@dp.message(ExternalStates.waiting_description_approval, F.text)
+async def got_external_description_approval(message: Message, state: FSMContext) -> None:
+    """Утверждает предложенное описание или принимает новый текст без правки."""
+    from src.analyzer.external_analyzer import classify_description_reply
+
+    text = (message.text or "").strip()
+    if not text:
+        await message.answer("Жду «да» или свой вариант описания.", parse_mode=None)
+        return
+    if text.casefold().lstrip("/") == "cancel":
+        await state.clear()
+        await message.answer("Сброшено. Напиши /forexternal, чтобы начать заново.", parse_mode=None)
+        return
+    if text.startswith("/"):
+        await message.answer(
+            "Жду «да» или свой вариант описания. Для отмены используй /cancel.",
+            parse_mode=None,
+        )
+        return
+
+    decision = classify_description_reply(text)
+    if decision == "reject":
+        await message.answer(
+            "Напиши «да», если этот вариант подходит, или пришли свой текст целиком.",
+            parse_mode=None,
+        )
+        return
+
+    if decision == "approve":
+        data = await state.get_data()
+        description = (data.get("external_description_proposal") or "").strip()
+        if not description:
+            await message.answer("Не вижу текста для утверждения. Пришли описание ещё раз.", parse_mode=None)
+            await state.set_state(ExternalStates.waiting_project_description)
+            return
+        await state.update_data(external_project_description=description)
+        await _ask_for_external_report(message, state, "Описание беру таким.")
+        return
+
+    await state.update_data(external_project_description=text)
+    await _ask_for_external_report(message, state, "Беру твой текст без правок.")
+
+
+@dp.message(ExternalStates.waiting_description_approval)
+async def external_description_wrong_input(message: Message, state: FSMContext) -> None:
+    await message.answer(
+        "Жду «да» или свой вариант описания текстом. Отменить — /cancel.",
+        parse_mode=None,
+    )
 
 
 @dp.message(ExternalStates.waiting_report_parts, F.text)
