@@ -4,6 +4,7 @@ OpenAI модуль — анализирует собранные данные �
 
 import asyncio
 from openai import AsyncOpenAI
+from src.comments import format_comment_analysis
 from src.config import OPENAI_API_KEY, completion_kwargs
 
 client = AsyncOpenAI(api_key=OPENAI_API_KEY)
@@ -464,7 +465,7 @@ async def analyze_campaign(
     # Собираем посты с комментариями для отдельного блока
     posts_with_comments = [
         p for p in posts_data
-        if p.get("stats", {}).get("top_comments")
+        if (p.get("stats") or {}).get("top_comments") or (p.get("stats") or {}).get("other_comments")
     ]
     
     import logging
@@ -511,45 +512,11 @@ async def _analyze_comments(posts_with_comments: list[dict]) -> str:
     logger = logging.getLogger(__name__)
     logger.info(f"[COMMENTS DEBUG] _analyze_comments called with {len(posts_with_comments)} posts")
 
-    blocks = []
-    # Сохраняем ссылки отдельно — передадим их в итоговый текст напрямую
-    post_urls = []
-
-    for p in posts_with_comments:
-        post_url = p.get("post_url", "")
-        platform = p.get("platform", "")
-        comments_count = p.get("stats", {}).get("comments", 0) or 0
-        top_comments = p.get("stats", {}).get("top_comments", [])
-        logger.info(f"[COMMENTS DEBUG] Processing post {post_url}: {len(top_comments)} top_comments, {comments_count} total")
-        if not top_comments:
-            logger.warning(f"[COMMENTS DEBUG] Skipping post {post_url} - no top_comments")
-            continue
-        comments_text = "\n".join(f'  — «{c[:200]}»' for c in top_comments)
-        post_urls.append(post_url)
-        blocks.append(
-            f"ПОСТ {len(post_urls)} ({platform}), {comments_count} комментариев:\n{comments_text}"
-        )
-        logger.info(f"[COMMENTS DEBUG] Added block for post {len(post_urls)}")
-
-    if not blocks:
-        logger.warning(f"[COMMENTS DEBUG] No blocks created - returning empty string")
+    user_message, post_urls = format_comment_analysis(posts_with_comments)
+    if not user_message:
+        logger.warning("[COMMENTS DEBUG] No blocks created - returning empty string")
         return ""
-    
-    logger.info(f"[COMMENTS DEBUG] Created {len(blocks)} blocks, sending to OpenAI")
-
-    user_message = (
-        "Ниже — топ комментарии под постами рекламной кампании. "
-        "Напиши короткий аналитический срез: о чём конкретно писали люди под каждым постом.\n\n"
-        "ПРАВИЛА:\n"
-        "- Пиши о конкретных темах обсуждения: что упоминали, о чём спорили, что цитировали\n"
-        "- Если упоминается сериал, фильм, бренд, персонаж — назови их по имени\n"
-        "- Если обсуждают конкретную сцену, цитату, момент — опиши что именно\n"
-        "- Если есть юмор или мемы — скажи какой именно (например: 'шутят про X', 'мем про Y')\n"
-        "- Тональность: нейтральная. Вместо 'критика' пиши 'не все поняли посыл'; вместо 'споры' пиши 'мнения разделились'\n"
-        "- ЗАПРЕЩЕНО: расплывчатые фразы без конкретики — 'отсылки к личностным характеристикам', 'шутки и отсылки', 'позитивные сигналы'\n"
-        "- Структура: 'ПОСТ N:' → 2-3 предложения с конкретикой. Используй именно 'ПОСТ N:' как заголовок\n\n"
-        + "\n\n".join(blocks)
-    )
+    logger.info(f"[COMMENTS DEBUG] Created {len(post_urls)} blocks, sending to OpenAI")
 
     response = await client.chat.completions.create(
         **completion_kwargs(temperature=0.4),
@@ -557,7 +524,7 @@ async def _analyze_comments(posts_with_comments: list[dict]) -> str:
             {"role": "system", "content": "Ты аналитик Digital PR агентства. Пиши коротко, по делу, нейтрально на русском языке."},
             {"role": "user", "content": user_message},
         ],
-        timeout=60,
+        timeout=90,
     )
 
     # Подставляем ссылки вместо "ПОСТ N" — это гарантирует что ссылки не искажаются

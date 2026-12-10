@@ -542,7 +542,10 @@ async def build_report_v2(
 
     from src.analyzer.openai_analyzer import _analyze_comments
 
-    comments_available = [p for p in posts_data if (p.get("stats") or {}).get("top_comments")]
+    comments_available = [
+        p for p in posts_data
+        if (p.get("stats") or {}).get("top_comments") or (p.get("stats") or {}).get("other_comments")
+    ]
     comments_posts = sorted(
         comments_available,
         key=lambda post: (post.get("stats") or {}).get("comments") or 0,

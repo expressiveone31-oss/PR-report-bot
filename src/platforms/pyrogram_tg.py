@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 from pyrogram import Client
 from pyrogram.errors import FloodWait, ChannelPrivate, UsernameNotOccupied
+from src.comments import MAX_COLLECTED_COMMENTS, rank_comments
 from src.config import PYROGRAM_API_ID, PYROGRAM_API_HASH, PYROGRAM_SESSION_STRING
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,7 @@ class TGComments:
     post_url: str
     comments_count: Optional[int] = None
     top_comments: list[str] = field(default_factory=list)
+    other_comments: list[str] = field(default_factory=list)
     error: Optional[str] = None
 
 
@@ -51,10 +53,10 @@ def get_client() -> Client:
     )
 
 
-async def get_post_comments(post_url: str, limit: int = 10) -> TGComments:
+async def get_post_comments(post_url: str, limit: int = MAX_COLLECTED_COMMENTS) -> TGComments:
     """
-    Получает топ комментариев к посту в публичном Telegram-канале.
-    Возвращает топ по реакциям/лайкам (или просто последние если реакций нет).
+    Собирает комментарии к посту в публичном Telegram-канале.
+    Самые поддержанные реакциями получают высокий вес, остальные тоже возвращаются.
     """
     parsed = _parse_tg_url(post_url)
     if not parsed:
@@ -76,17 +78,15 @@ async def get_post_comments(post_url: str, limit: int = 10) -> TGComments:
                     for r in message.reactions.reactions:
                         reactions_count += r.count
                 comments.append((reactions_count, text))
-                if len(comments) >= 50:  # берём 50, потом сортируем
+                if len(comments) >= limit:
                     break
 
-            # Сортируем по реакциям
-            comments.sort(key=lambda x: x[0], reverse=True)
-            top = [text for _, text in comments[:limit]]
-
+            top, other = rank_comments(comments)
             return TGComments(
                 post_url=post_url,
                 comments_count=len(comments),
                 top_comments=top,
+                other_comments=other,
             )
 
     except FloodWait as e:

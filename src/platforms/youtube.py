@@ -11,6 +11,7 @@ import logging
 import aiohttp
 from dataclasses import dataclass, field
 from typing import Optional
+from src.comments import MAX_COLLECTED_COMMENTS, split_ranked_comments
 from src.config import YOUTUBE_API_KEY
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ class YouTubePostStats:
     likes: Optional[int] = None
     comments: Optional[int] = None
     top_comments: list[str] = field(default_factory=list)
+    other_comments: list[str] = field(default_factory=list)
     channel_title: Optional[str] = None
     channel_id: Optional[str] = None
     published_at: Optional[str] = None
@@ -244,11 +246,13 @@ async def get_post_stats(post_url: str) -> YouTubePostStats:
         if channel_id:
             channel_avg = await _get_channel_average(session, channel_id, video_id)
 
-        # Топ комментарии — собираем если их >= 5
+        # До 100 комментариев по релевантности: первые десять — высокий вес.
         top_comments = []
+        other_comments = []
         if comments and comments >= 5:
             logger.info(f"YouTube: fetching comments for video_id={video_id} (has {comments} comments)")
-            top_comments = await _get_top_comments(session, video_id, limit=10)
+            collected = await _get_top_comments(session, video_id, limit=MAX_COLLECTED_COMMENTS)
+            top_comments, other_comments = split_ranked_comments(collected)
 
         logger.info(
             f"YouTube done: video_id={video_id}, views={views}, comments={comments}, "
@@ -262,6 +266,7 @@ async def get_post_stats(post_url: str) -> YouTubePostStats:
         likes=likes,
         comments=comments,
         top_comments=top_comments,
+        other_comments=other_comments,
         channel_title=channel_title,
         channel_id=channel_id,
         published_at=published_at,

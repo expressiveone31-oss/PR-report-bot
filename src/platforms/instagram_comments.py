@@ -9,6 +9,7 @@ import logging
 import aiohttp
 from dataclasses import dataclass, field
 from typing import Optional
+from src.comments import MAX_COLLECTED_COMMENTS, rank_comments
 from src.config import HIKERAPI_TOKEN
 
 logger = logging.getLogger(__name__)
@@ -20,11 +21,16 @@ HIKERAPI_BASE = "https://api.hikerapi.com/v1"
 class InstagramCommentsResult:
     post_url: str
     top_comments: list[str] = field(default_factory=list)
+    other_comments: list[str] = field(default_factory=list)
     total_count: Optional[int] = None
     error: Optional[str] = None
 
 
-async def get_post_comments(media_id: str, post_url: str = "", limit: int = 10) -> InstagramCommentsResult:
+async def get_post_comments(
+    media_id: str,
+    post_url: str = "",
+    limit: int = MAX_COLLECTED_COMMENTS,
+) -> InstagramCommentsResult:
     """
     Получает топ комментариев к Instagram-посту.
     
@@ -87,25 +93,31 @@ async def get_post_comments(media_id: str, post_url: str = "", limit: int = 10) 
                 
                 logger.info(f"[COMMENTS DEBUG] Got {len(comments_list)} comments from API")
                 
-                # Извлекаем тексты комментариев
-                texts = []
+                scored = []
                 for comment in comments_list[:limit]:
                     if isinstance(comment, dict):
                         text = comment.get("text") or comment.get("comment_text") or ""
+                        likes = comment.get("comment_like_count") or comment.get("like_count") or 0
                     elif isinstance(comment, str):
                         text = comment
+                        likes = 0
                     else:
                         continue
-                    
+
                     text = text.strip()
                     if text and len(text) > 3:
-                        texts.append(text)
-                
-                logger.info(f"[COMMENTS DEBUG] Extracted {len(texts)} text comments")
-                
+                        scored.append((int(likes or 0), text))
+                top, other = rank_comments(scored)
+
+                logger.info(
+                    f"[COMMENTS DEBUG] Extracted {len(scored)} text comments, "
+                    f"top={len(top)}, other={len(other)}"
+                )
+
                 return InstagramCommentsResult(
                     post_url=post_url,
-                    top_comments=texts,
+                    top_comments=top,
+                    other_comments=other,
                     total_count=total,
                 )
     
