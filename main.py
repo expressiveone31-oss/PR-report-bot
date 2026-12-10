@@ -713,7 +713,7 @@ async def got_csv_mediaplan(message: Message, state: FSMContext) -> None:
     doc = message.document
     fname = doc.file_name.lower()
     if not (fname.endswith(".csv") or fname.endswith(".xlsx")):
-        await message.answer("Нужен файл в формате CSV или Excel (.xlsx). Попробуй снова или напиши ссылки вручную.", parse_mode=None)
+        await message.answer("Нужен файл в формате CSV или Excel (.xlsx). Попробуй снова.", parse_mode=None)
         return
 
     await message.answer("Читаю медиаплан...", parse_mode=None)
