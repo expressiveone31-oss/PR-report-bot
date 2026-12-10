@@ -535,7 +535,7 @@ async def cmd_sumup(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
         "Ок, собираем отчёт.\n\n"
-        "Скинь *CSV или Excel медиаплан*, либо напиши ссылки на посты вручную.",
+        "Скинь *CSV или Excel медиаплан*.",
         parse_mode="Markdown",
     )
     await state.set_state(ReportStates.waiting_csv_or_links)
