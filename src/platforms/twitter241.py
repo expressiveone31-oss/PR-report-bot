@@ -24,6 +24,7 @@ import logging
 import aiohttp
 from dataclasses import dataclass, field
 from typing import Optional
+from src.comments import MAX_COLLECTED_COMMENTS, rank_comments
 from src.config import TIKTOK_RAPIDAPI_KEY
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ class TwitterPostStats:
     published_at: Optional[str] = None
     channel_avg: Optional[ChannelAverage] = None
     top_comments: list[str] = field(default_factory=list)
+    other_comments: list[str] = field(default_factory=list)
     error: Optional[str] = None
 
 
@@ -184,8 +186,21 @@ def _parse_tweet_payload(payload: dict) -> dict:
     }
 
 
-def _extract_reply_texts(payload: dict, limit: int = 10) -> list[str]:
-    """Пытается извлечь тексты реплаев из ответа /comments или /replies."""
+def _reply_likes(item: dict) -> int:
+    for source in (item, item.get("legacy") or {}, item.get("tweet") or {}):
+        if not isinstance(source, dict):
+            continue
+        for key in ("like_count", "favorite_count", "likes"):
+            value = source.get(key)
+            if isinstance(value, int):
+                return max(value, 0)
+            if isinstance(value, str) and value.isdigit():
+                return int(value)
+    return 0
+
+
+def _extract_reply_texts(payload: dict, limit: int = MAX_COLLECTED_COMMENTS) -> list[tuple[int, str]]:
+    """Пытается извлечь тексты реплаев и лайки из ответа /comments или /replies."""
     if not isinstance(payload, dict):
         return []
 
@@ -217,7 +232,7 @@ def _extract_reply_texts(payload: dict, limit: int = 10) -> list[str]:
             or _dig(item.get("tweet", {}), "text", "full_text")
         )
         if isinstance(text, str) and len(text.strip()) > 3:
-            texts.append(text.strip())
+            texts.append((_reply_likes(item), text.strip()))
         if len(texts) >= limit:
             break
     return texts
@@ -265,16 +280,19 @@ async def get_post_stats(post_url: str) -> TwitterPostStats:
 
         # 3. Реплаи (тексты комментариев)
         top_comments: list[str] = []
+        other_comments: list[str] = []
         replies_count = parsed.get("replies") or 0
         if replies_count and replies_count >= 5:
             comments_payload = await _safe_get_json(
                 session,
                 f"{BASE}/comments",
-                {"tweetId": tweet_id, "count": 10},
+                {"tweetId": tweet_id, "count": MAX_COLLECTED_COMMENTS},
                 label="comments",
             )
             if comments_payload is not None:
-                top_comments = _extract_reply_texts(comments_payload, limit=5)
+                top_comments, other_comments = rank_comments(
+                    _extract_reply_texts(comments_payload, limit=MAX_COLLECTED_COMMENTS)
+                )
 
         logger.info(
             f"twitter241 done: tweet_id={tweet_id}, views={parsed.get('views')}, "
@@ -296,6 +314,7 @@ async def get_post_stats(post_url: str) -> TwitterPostStats:
             published_at=(str(parsed.get("published_at")) if parsed.get("published_at") else None),
             channel_avg=channel_avg,
             top_comments=top_comments,
+            other_comments=other_comments,
         )
 
 

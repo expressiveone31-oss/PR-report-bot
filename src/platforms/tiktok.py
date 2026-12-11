@@ -13,6 +13,7 @@ import aiohttp
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Optional
+from src.comments import MAX_COLLECTED_COMMENTS, rank_comments
 from src.config import TIKTOK_RAPIDAPI_KEY
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ class TikTokPostStats:
     channel_username: Optional[str] = None
     published_at: Optional[str] = None
     top_comments: list[str] = field(default_factory=list)
+    other_comments: list[str] = field(default_factory=list)
     channel_avg: Optional[ChannelAverage] = None
     error: Optional[str] = None
 
@@ -115,12 +117,12 @@ async def _get_channel_average(
         return ChannelAverage()
 
 
-async def _get_top_comments(
+async def _get_comments(
     session: aiohttp.ClientSession,
     video_id: str,
-    limit: int = 5,
-) -> list[str]:
-    """Получает топ комментариев к посту."""
+    limit: int = MAX_COLLECTED_COMMENTS,
+) -> tuple[list[str], list[str]]:
+    """Собирает комментарии и отделяет самые поддержанные."""
     try:
         params = {"videoId": video_id, "count": limit}
         async with session.get(
@@ -131,15 +133,16 @@ async def _get_top_comments(
             data = await resp.json()
 
         comments = data.get("comments", [])
-        texts = []
-        for c in comments[:limit]:
-            text = c.get("text", "").strip()
+        scored = []
+        for comment in comments[:limit]:
+            text = (comment.get("text") or "").strip()
+            likes = comment.get("digg_count") or comment.get("diggCount") or 0
             if text:
-                texts.append(text)
-        return texts
+                scored.append((int(likes or 0), text))
+        return rank_comments(scored)
     except Exception as e:
         logger.warning(f"TikTok comments error for {video_id}: {e}")
-        return []
+        return [], []
 
 
 async def get_post_stats(post_url: str, fetch_comments: bool = False) -> TikTokPostStats:
@@ -197,8 +200,9 @@ async def get_post_stats(post_url: str, fetch_comments: bool = False) -> TikTokP
 
         # Комментарии (опционально)
         top_comments = []
+        other_comments = []
         if fetch_comments and comments and comments >= 5:
-            top_comments = await _get_top_comments(session, video_id)
+            top_comments, other_comments = await _get_comments(session, video_id)
 
         logger.info(
             f"TikTok done: video_id={video_id}, views={views}, "
@@ -216,5 +220,6 @@ async def get_post_stats(post_url: str, fetch_comments: bool = False) -> TikTokP
         channel_username=channel_username,
         published_at=published_at,
         top_comments=top_comments,
+        other_comments=other_comments,
         channel_avg=channel_avg,
     )

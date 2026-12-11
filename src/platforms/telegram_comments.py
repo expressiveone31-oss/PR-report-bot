@@ -13,6 +13,7 @@ import aiohttp
 import asyncio
 from dataclasses import dataclass, field
 from typing import Optional
+from src.comments import MAX_COLLECTED_COMMENTS, comment_support, rank_comments
 from src.config import RAPIDAPI_KEY
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ HEADERS = {
 class TelegramCommentsResult:
     post_url: str
     top_comments: list[str] = field(default_factory=list)
+    other_comments: list[str] = field(default_factory=list)
     total_count: Optional[int] = None
     error: Optional[str] = None
 
@@ -42,8 +44,8 @@ def _parse_tg_url(url: str) -> Optional[tuple[str, str]]:
     return None
 
 
-async def get_post_comments(post_url: str, limit: int = 5) -> TelegramCommentsResult:
-    """Получает топ комментариев к Telegram-посту."""
+async def get_post_comments(post_url: str, limit: int = MAX_COLLECTED_COMMENTS) -> TelegramCommentsResult:
+    """Собирает комментарии к Telegram-посту и отделяет самые поддержанные."""
     logger.info(f"[COMMENTS DEBUG] telegram_comments.get_post_comments called for {post_url}")
     
     if not RAPIDAPI_KEY:
@@ -123,21 +125,23 @@ async def get_post_comments(post_url: str, limit: int = 5) -> TelegramCommentsRe
         count = data.get("count")
         logger.info(f"[COMMENTS DEBUG] telegram92 response: messages={len(messages)}, count={count}")
 
-        texts = []
-        for msg in messages:
-            # Текст может быть в message или text
+        scored = []
+        for msg in messages[:limit]:
             text = (msg.get("message") or msg.get("text") or "").strip()
             if text and len(text) > 3:
-                texts.append(text)
+                weight = comment_support(msg.get("reactions") or msg.get("reactions_count") or msg.get("likes"))
+                scored.append((weight, text))
+        top, other = rank_comments(scored)
 
         logger.info(
             f"[COMMENTS DEBUG] TG comments done: peer={peer}, msg_id={msg_id}, "
-            f"got={len(texts)}, total={count}"
+            f"got={len(scored)}, top={len(top)}, other={len(other)}, total={count}"
         )
 
         result = TelegramCommentsResult(
             post_url=post_url,
-            top_comments=texts[:limit],
+            top_comments=top,
+            other_comments=other,
             total_count=count,
         )
         logger.info(f"[COMMENTS DEBUG] Returning {len(result.top_comments)} comments")

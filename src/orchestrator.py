@@ -13,6 +13,7 @@ from src.config import TWITTER_PROVIDER
 # Единый вход в Twitter API — переключается через TWITTER_PROVIDER
 _twitter_module = twitter241 if TWITTER_PROVIDER == "twitter241" else twitter
 from src.analyzer.report_v2 import build_report_v2
+from src.comments import MAX_COLLECTED_COMMENTS
 
 # Pyrogram доступен только если есть локальный файл сессии.
 # На Railway используем telegram92 API — SESSION_STRING там не надёжен.
@@ -40,6 +41,7 @@ async def _fetch_stats_for_post(post: Post) -> dict:
                 "reposts": result.reposts,
                 "comments": result.comments,
                 "top_comments": result.top_comments,
+                "other_comments": result.other_comments,
                 "error": result.error,
             }
             api_published_at = result.published_at
@@ -163,7 +165,8 @@ async def _fetch_stats_for_post(post: Post) -> dict:
                 "views": result.views,
                 "likes": result.likes,
                 "comments": result.comments,
-                "top_comments": result.top_comments,  # YouTube собирает комментарии сразу
+                "top_comments": result.top_comments,
+                "other_comments": result.other_comments,
                 "error": result.error,
             }
             api_published_at = result.published_at
@@ -187,6 +190,7 @@ async def _fetch_stats_for_post(post: Post) -> dict:
                 "comments": result.comments,
                 "reposts": result.shares,
                 "top_comments": result.top_comments,
+                "other_comments": result.other_comments,
                 "error": result.error,
             }
             api_published_at = result.published_at
@@ -215,8 +219,11 @@ async def _fetch_stats_for_post(post: Post) -> dict:
             api_published_at = result.published_at
             # top_comments — только у twitter241 (у старого api45 этого поля нет)
             top_comments = getattr(result, "top_comments", []) or []
+            other_comments = getattr(result, "other_comments", []) or []
             if top_comments:
                 stats["top_comments"] = top_comments
+            if other_comments:
+                stats["other_comments"] = other_comments
             if result.channel_avg and result.channel_avg.posts_analyzed > 0:
                 stats["channel_avg"] = {
                     "avg_views": result.channel_avg.avg_views,
@@ -338,10 +345,14 @@ async def process_mediaplan_full(
                 for post_dict in telegram_posts:
                     url = post_dict.get("post_url", "")
                     logger.info(f"[COMMENTS DEBUG] Pyrogram fetching: {url}")
-                    result = await pyrogram_tg.get_post_comments(url, limit=5)  # type: ignore
-                    if result.top_comments:
+                    result = await pyrogram_tg.get_post_comments(url, limit=MAX_COLLECTED_COMMENTS)  # type: ignore
+                    if result.top_comments or result.other_comments:
                         post_dict["stats"]["top_comments"] = result.top_comments
-                        logger.info(f"[COMMENTS DEBUG] Pyrogram success: {len(result.top_comments)} comments for {url}")
+                        post_dict["stats"]["other_comments"] = result.other_comments
+                        logger.info(
+                            f"[COMMENTS DEBUG] Pyrogram success: {len(result.top_comments)} top, "
+                            f"{len(result.other_comments)} other for {url}"
+                        )
                     else:
                         logger.warning(f"[COMMENTS DEBUG] Pyrogram no comments: {url}, error: {result.error}")
             else:
@@ -353,10 +364,14 @@ async def process_mediaplan_full(
                         await asyncio.sleep(61)
                     url = post_dict.get("post_url", "")
                     logger.info(f"[COMMENTS DEBUG] telegram92 fetching: {url}")
-                    tg_result = await telegram_comments.get_post_comments(url, limit=5)
-                    if tg_result.top_comments:
+                    tg_result = await telegram_comments.get_post_comments(url, limit=MAX_COLLECTED_COMMENTS)
+                    if tg_result.top_comments or tg_result.other_comments:
                         post_dict["stats"]["top_comments"] = tg_result.top_comments
-                        logger.info(f"[COMMENTS DEBUG] telegram92 success: {len(tg_result.top_comments)} comments")
+                        post_dict["stats"]["other_comments"] = tg_result.other_comments
+                        logger.info(
+                            f"[COMMENTS DEBUG] telegram92 success: {len(tg_result.top_comments)} top, "
+                            f"{len(tg_result.other_comments)} other"
+                        )
                     elif tg_result.error:
                         logger.warning(f"[COMMENTS DEBUG] telegram92 error: {tg_result.error}")
                     else:
@@ -373,10 +388,16 @@ async def process_mediaplan_full(
                     logger.warning(f"[COMMENTS DEBUG] Instagram post has no media_id: {url}")
                     continue
                 logger.info(f"[COMMENTS DEBUG] Instagram fetching comments: {url} (media_id={media_id})")
-                insta_result = await instagram_comments.get_post_comments(media_id, post_url=url, limit=5)
-                if insta_result.top_comments:
+                insta_result = await instagram_comments.get_post_comments(
+                    media_id, post_url=url, limit=MAX_COLLECTED_COMMENTS,
+                )
+                if insta_result.top_comments or insta_result.other_comments:
                     post_dict["stats"]["top_comments"] = insta_result.top_comments
-                    logger.info(f"[COMMENTS DEBUG] Instagram success: {len(insta_result.top_comments)} comments")
+                    post_dict["stats"]["other_comments"] = insta_result.other_comments
+                    logger.info(
+                        f"[COMMENTS DEBUG] Instagram success: {len(insta_result.top_comments)} top, "
+                        f"{len(insta_result.other_comments)} other"
+                    )
                 elif insta_result.error:
                     logger.warning(f"[COMMENTS DEBUG] Instagram error: {insta_result.error}")
                 else:
@@ -503,17 +524,19 @@ async def process_links(
             if PYROGRAM_AVAILABLE:
                 for post_dict in telegram_posts:
                     url = post_dict.get("post_url", "")
-                    result = await pyrogram_tg.get_post_comments(url, limit=5)  # type: ignore
-                    if result.top_comments:
+                    result = await pyrogram_tg.get_post_comments(url, limit=MAX_COLLECTED_COMMENTS)  # type: ignore
+                    if result.top_comments or result.other_comments:
                         post_dict["stats"]["top_comments"] = result.top_comments
+                        post_dict["stats"]["other_comments"] = result.other_comments
             else:
                 for idx, post_dict in enumerate(telegram_posts):
                     if idx > 0:
                         await asyncio.sleep(61)
                     url = post_dict.get("post_url", "")
-                    tg_result = await telegram_comments.get_post_comments(url, limit=5)
-                    if tg_result.top_comments:
+                    tg_result = await telegram_comments.get_post_comments(url, limit=MAX_COLLECTED_COMMENTS)
+                    if tg_result.top_comments or tg_result.other_comments:
                         post_dict["stats"]["top_comments"] = tg_result.top_comments
+                        post_dict["stats"]["other_comments"] = tg_result.other_comments
         
         # Instagram
         if instagram_posts:
@@ -522,9 +545,12 @@ async def process_links(
                 url = post_dict.get("post_url", "")
                 media_id = post_dict.get("stats", {}).get("_instagram_media_id")
                 if media_id:
-                    insta_result = await instagram_comments.get_post_comments(media_id, post_url=url, limit=5)
-                    if insta_result.top_comments:
+                    insta_result = await instagram_comments.get_post_comments(
+                        media_id, post_url=url, limit=MAX_COLLECTED_COMMENTS,
+                    )
+                    if insta_result.top_comments or insta_result.other_comments:
                         post_dict["stats"]["top_comments"] = insta_result.top_comments
+                        post_dict["stats"]["other_comments"] = insta_result.other_comments
 
     result, metrics = await build_report_v2(
         project_name=project_name or "Без названия",

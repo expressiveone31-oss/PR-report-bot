@@ -247,8 +247,9 @@ async def cmd_test_comments(message: Message, state: FSMContext) -> None:
         if result.error:
             await message.answer(f"❌ ({elapsed:.1f}s) {url}\nОшибка: {result.error}", parse_mode=None)
         else:
-            lines = [f"✓ ({elapsed:.1f}s) {url}\nПолучено: {len(result.top_comments)}, всего: {result.total_count}"]
-            for j, c in enumerate(result.top_comments, 1):
+            collected = list(result.top_comments) + list(result.other_comments)
+            lines = [f"✓ ({elapsed:.1f}s) {url}\nПолучено: {len(collected)}, всего: {result.total_count}"]
+            for j, c in enumerate(collected, 1):
                 lines.append(f"{j}. {c[:100]}")
             await message.answer("\n".join(lines), parse_mode=None)
 

@@ -10,6 +10,7 @@ import aiohttp
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Optional
+from src.comments import rank_comments
 from src.config import VK_ACCESS_TOKEN
 
 SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
@@ -40,6 +41,7 @@ class VKPostStats:
     channel_title: Optional[str] = None
     published_at: Optional[str] = None
     top_comments: list[str] = field(default_factory=list)
+    other_comments: list[str] = field(default_factory=list)
     channel_avg: Optional[ChannelAverage] = None
     error: Optional[str] = None
 
@@ -190,13 +192,14 @@ async def get_post_stats(post_url: str) -> VKPostStats:
         reposts = item.get("reposts", {}).get("count")
         comments_count = item.get("comments", {}).get("count")
 
-        # Топ комментарии
+        # До 100 последних комментариев, внутри выборки выше вес у лайков.
         top_comments = []
+        other_comments = []
         if comments_count and comments_count > 0:
             comments_params = {
                 "owner_id": owner_id,
                 "post_id": post_id,
-                "count": 10,
+                "count": 100,
                 "sort": "desc",
                 "need_likes": 1,
                 "access_token": VK_ACCESS_TOKEN,
@@ -208,11 +211,13 @@ async def get_post_stats(post_url: str) -> VKPostStats:
 
             if "response" in comments_data:
                 comment_items = comments_data["response"].get("items", [])
-                comment_items.sort(key=lambda c: c.get("likes", {}).get("count", 0), reverse=True)
-                for c in comment_items[:5]:
-                    text = c.get("text", "").strip()
+                scored = []
+                for item in comment_items:
+                    text = (item.get("text") or "").strip()
+                    likes = (item.get("likes") or {}).get("count", 0)
                     if text:
-                        top_comments.append(text)
+                        scored.append((int(likes or 0), text))
+                top_comments, other_comments = rank_comments(scored)
 
         # Средние показатели канала
         channel_avg = await _get_channel_average(session, owner_id, post_id)
@@ -247,5 +252,6 @@ async def get_post_stats(post_url: str) -> VKPostStats:
             if item.get("date") else None
         ),
         top_comments=top_comments,
+        other_comments=other_comments,
         channel_avg=channel_avg,
     )
